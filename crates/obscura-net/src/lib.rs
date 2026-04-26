@@ -3,6 +3,7 @@ pub mod cookies;
 pub mod interceptor;
 pub mod robots;
 pub mod blocklist;
+pub mod dns_resolver;
 #[cfg(feature = "stealth")]
 pub mod wreq_client;
 

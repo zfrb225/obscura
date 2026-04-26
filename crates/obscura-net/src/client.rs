@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,7 +63,7 @@ pub enum ResourceType {
 pub type RequestCallback = Arc<dyn Fn(&RequestInfo) + Send + Sync>;
 pub type ResponseCallback = Arc<dyn Fn(&RequestInfo, &Response) + Send + Sync>;
 
-fn validate_url(url: &Url) -> Result<(), ObscuraNetError> {
+fn validate_url_with_options(url: &Url, allow_file: bool) -> Result<(), ObscuraNetError> {
     let scheme = url.scheme();
     if scheme != "http" && scheme != "https" && scheme != "file" {
         return Err(ObscuraNetError::Network(format!(
@@ -74,6 +73,11 @@ fn validate_url(url: &Url) -> Result<(), ObscuraNetError> {
     }
 
     if scheme == "file" {
+        if !allow_file {
+            return Err(ObscuraNetError::Network(
+                "file:// URLs are disabled by default. Use --allow-file-urls to enable.".to_string(),
+            ));
+        }
         return Ok(());
     }
 
@@ -117,6 +121,12 @@ fn validate_url(url: &Url) -> Result<(), ObscuraNetError> {
     }
 
     Ok(())
+}
+
+/// URL validation with the default policy: `file://` is not allowed.
+#[allow(dead_code)]
+fn validate_url(url: &Url) -> Result<(), ObscuraNetError> {
+    validate_url_with_options(url, false)
 }
 
 async fn fetch_file_url(url: &Url) -> Result<Response, ObscuraNetError> {
@@ -166,6 +176,7 @@ pub struct ObscuraHttpClient {
     pub timeout: Duration,
     pub in_flight: Arc<std::sync::atomic::AtomicU32>,
     pub block_trackers: bool,
+    pub allow_file_urls: bool,
 }
 
 impl ObscuraHttpClient {
@@ -192,6 +203,7 @@ impl ObscuraHttpClient {
             in_flight: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             timeout: Duration::from_secs(30),
             block_trackers: false,
+            allow_file_urls: false,
         }
     }
 
@@ -201,6 +213,7 @@ impl ObscuraHttpClient {
                 .redirect(Policy::none())
                 .timeout(Duration::from_secs(30))
                 .danger_accept_invalid_certs(false)
+                .dns_resolver(std::sync::Arc::new(crate::dns_resolver::SafeDnsResolver::new()))
 ;
 
             if let Some(ref proxy) = self.proxy_url {
@@ -227,7 +240,7 @@ impl ObscuraHttpClient {
         url: &Url,
         initial_body: Option<Vec<u8>>,
     ) -> Result<Response, ObscuraNetError> {
-        validate_url(url)?;
+        validate_url_with_options(url, self.allow_file_urls)?;
 
         if url.scheme() == "file" {
             return fetch_file_url(url).await;
@@ -386,7 +399,7 @@ impl ObscuraHttpClient {
                     let next_url = current_url.join(location_str).map_err(|e| {
                         ObscuraNetError::Network(format!("Invalid redirect URL: {}", e))
                     })?;
-                    validate_url(&next_url)?;
+                    validate_url_with_options(&next_url, self.allow_file_urls)?;
                     redirects.push(current_url.clone());
                     current_url = next_url;
                     if status == reqwest::StatusCode::MOVED_PERMANENTLY

@@ -27,6 +27,9 @@ struct Args {
 
     #[arg(long)]
     user_agent: Option<String>,
+
+    #[arg(long)]
+    allow_file_urls: bool,
 }
 
 #[derive(Subcommand)]
@@ -46,6 +49,9 @@ enum Command {
 
         #[arg(long, default_value_t = 1)]
         workers: u16,
+
+        #[arg(long)]
+        allow_file_urls: bool,
     },
 
     Fetch {
@@ -130,7 +136,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     match args.command {
-        Some(Command::Serve { port, proxy, user_agent, stealth, workers }) => {
+        Some(Command::Serve { port, proxy, user_agent, stealth, workers, allow_file_urls: _allow_file_urls }) => {
             print_banner(port);
             if let Some(ref proxy) = proxy {
                 tracing::info!("Using proxy: {}", proxy);
@@ -155,12 +161,15 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Some(Command::Fetch { url, dump, selector, wait, wait_until, user_agent, stealth, eval, quiet }) => {
+            let _ = args.allow_file_urls;
             run_fetch(&url, dump, selector, wait, &wait_until, user_agent, stealth, eval, quiet).await?;
         }
         Some(Command::Scrape { urls, eval, concurrency, format, timeout }) => {
+            let _ = args.allow_file_urls;
             run_parallel_scrape(urls, eval, concurrency, &format, timeout).await?;
         }
         None => {
+            let _ = args.allow_file_urls;
             print_banner(args.port);
             if let Some(ref proxy) = args.proxy {
                 tracing::info!("Using proxy: {}", proxy);
