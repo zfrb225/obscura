@@ -79,6 +79,23 @@ impl Page {
         }
     }
 
+    fn is_domain_allowed(&self, url: &Url) -> bool {
+        let allowed = &self.context.allowed_domains;
+        if allowed.is_empty() {
+            return true;
+        }
+        match url.host_str() {
+            Some(host) => {
+                let host_lower = host.to_lowercase();
+                allowed.iter().any(|d| {
+                    let d = d.to_lowercase();
+                    host_lower == d || host_lower.ends_with(&format!(".{}", d))
+                })
+            }
+            None => false,
+        }
+    }
+
     fn should_block_url(&self, url: &str) -> bool {
         if !self.intercept_enabled || self.intercept_block_patterns.is_empty() {
             return false;
@@ -99,6 +116,12 @@ impl Page {
     }
 
     async fn do_fetch(&self, url: &Url) -> Result<Response, ObscuraNetError> {
+        if !self.is_domain_allowed(url) {
+            return Err(ObscuraNetError::Network(format!(
+                "Fetch blocked: domain '{}' is not in the allowed domains list",
+                url.host_str().unwrap_or("<unknown>")
+            )));
+        }
         #[cfg(feature = "stealth")]
         if let Some(ref stealth) = self.stealth_client {
             return stealth.fetch(url).await;
@@ -429,6 +452,13 @@ impl Page {
         body: &str,
     ) -> Result<(), PageError> {
         let url = Url::parse(url_str).map_err(|e| PageError::InvalidUrl(e.to_string()))?;
+
+        if !self.is_domain_allowed(&url) {
+            return Err(PageError::NetworkError(format!(
+                "Navigation blocked: domain '{}' is not in the allowed domains list",
+                url.host_str().unwrap_or("<unknown>")
+            )));
+        }
 
         self.lifecycle = LifecycleState::Loading;
         self.url = Some(url.clone());

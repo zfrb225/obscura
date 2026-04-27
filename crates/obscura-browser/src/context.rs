@@ -11,6 +11,7 @@ pub struct BrowserContext {
     pub robots_cache: Arc<RobotsCache>,
     pub obey_robots: bool,
     pub stealth: bool,
+    pub allowed_domains: Vec<String>,
 }
 
 impl BrowserContext {
@@ -26,6 +27,7 @@ impl BrowserContext {
             robots_cache: Arc::new(RobotsCache::new()),
             obey_robots: false,
             stealth: false,
+            allowed_domains: Vec::new(),
         }
     }
 
@@ -48,6 +50,7 @@ impl BrowserContext {
             robots_cache: Arc::new(RobotsCache::new()),
             obey_robots: false,
             stealth,
+            allowed_domains: Vec::new(),
         }
     }
 

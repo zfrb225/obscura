@@ -36,6 +36,9 @@ struct Args {
 
     #[arg(long, help = "Disable CDP authentication (NOT recommended)")]
     cdp_no_auth: bool,
+
+    #[arg(long, value_delimiter = ',', help = "Restrict navigation to these domains (comma-separated)")]
+    allowed_domains: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -64,6 +67,9 @@ enum Command {
 
         #[arg(long, help = "Disable CDP authentication (NOT recommended)")]
         cdp_no_auth: bool,
+
+        #[arg(long, value_delimiter = ',', help = "Restrict navigation to these domains (comma-separated)")]
+        allowed_domains: Vec<String>,
     },
 
     Fetch {
@@ -155,7 +161,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     match args.command {
-        Some(Command::Serve { port, proxy, user_agent, stealth, workers, allow_file_urls: _allow_file_urls, cdp_token, cdp_no_auth }) => {
+        Some(Command::Serve { port, proxy, user_agent, stealth, workers, allow_file_urls: _allow_file_urls, cdp_token, cdp_no_auth, allowed_domains: _allowed_domains }) => {
             print_banner(port);
             if let Some(ref proxy) = proxy {
                 tracing::info!("Using proxy: {}", proxy);
