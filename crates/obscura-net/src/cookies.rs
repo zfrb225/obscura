@@ -101,6 +101,11 @@ impl CookieJar {
             }
         }
 
+        let request_host = url.host_str().unwrap_or("");
+        if !is_valid_cookie_domain(&domain, request_host) {
+            return;
+        }
+
         let entry = CookieEntry {
             name: name.clone(),
             value,
@@ -300,6 +305,11 @@ impl CookieJar {
             }
         }
 
+        let request_host = url.host_str().unwrap_or("");
+        if !is_valid_cookie_domain(&domain, request_host) {
+            return;
+        }
+
         let entry = CookieEntry {
             name: name.clone(),
             value,
@@ -395,6 +405,28 @@ fn domain_matches(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{}", domain))
 }
 
+fn is_public_suffix(domain: &str) -> bool {
+    let domain_bytes = domain.as_bytes();
+    psl::suffix(domain_bytes)
+        .map(|suffix| suffix.as_bytes() == domain_bytes)
+        .unwrap_or(false)
+}
+
+fn is_valid_cookie_domain(cookie_domain: &str, request_host: &str) -> bool {
+    if is_public_suffix(cookie_domain) {
+        if cookie_domain == request_host {
+            return true;
+        }
+        tracing::debug!(
+            "Rejected cookie for public suffix domain '{}' (request from '{}')",
+            cookie_domain,
+            request_host
+        );
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,5 +514,41 @@ mod tests {
 
         jar.clear();
         assert!(jar.get_cookie_header(&url).is_empty());
+    }
+
+    #[test]
+    fn test_psl_rejects_cookie_for_com() {
+        let jar = CookieJar::new();
+        let url = Url::parse("https://evil.com/").unwrap();
+        jar.set_cookie("track=1; Domain=com", &url);
+        let header = jar.get_cookie_header(&Url::parse("https://other.com/").unwrap());
+        assert!(header.is_empty(), "cookie on TLD 'com' should be rejected");
+    }
+
+    #[test]
+    fn test_psl_rejects_cookie_for_co_uk() {
+        let jar = CookieJar::new();
+        let url = Url::parse("https://evil.co.uk/").unwrap();
+        jar.set_cookie("track=1; Domain=co.uk", &url);
+        let header = jar.get_cookie_header(&Url::parse("https://other.co.uk/").unwrap());
+        assert!(header.is_empty(), "cookie on public suffix 'co.uk' should be rejected");
+    }
+
+    #[test]
+    fn test_psl_allows_valid_domain_cookie() {
+        let jar = CookieJar::new();
+        let url = Url::parse("https://www.example.com/").unwrap();
+        jar.set_cookie("ok=1; Domain=example.com", &url);
+        let header = jar.get_cookie_header(&Url::parse("https://sub.example.com/").unwrap());
+        assert!(header.contains("ok=1"), "valid domain cookie should work");
+    }
+
+    #[test]
+    fn test_is_public_suffix() {
+        assert!(super::is_public_suffix("com"));
+        assert!(super::is_public_suffix("co.uk"));
+        assert!(super::is_public_suffix("github.io"));
+        assert!(!super::is_public_suffix("example.com"));
+        assert!(!super::is_public_suffix("foo.co.uk"));
     }
 }
