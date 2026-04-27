@@ -24,22 +24,34 @@ enum ServerMessage {
 }
 
 pub async fn start(port: u16) -> anyhow::Result<()> {
-    start_with_options(port, None, false).await
+    start_with_options(port, None, false, None).await
 }
 
 pub async fn start_with_options(
     port: u16,
     proxy: Option<String>,
     stealth: bool,
+    token: Option<String>,
 ) -> anyhow::Result<()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = TcpListener::bind(&addr).await?;
 
-    info!("Obscura CDP server listening on ws://127.0.0.1:{}", port);
-    info!(
-        "DevTools endpoint: ws://127.0.0.1:{}/devtools/browser",
-        port
-    );
+    if let Some(ref tok) = token {
+        info!("Obscura CDP server listening on ws://127.0.0.1:{}", port);
+        info!(
+            "DevTools endpoint: ws://127.0.0.1:{}/devtools/browser?token={}",
+            port, tok
+        );
+    } else {
+        info!("Obscura CDP server listening on ws://127.0.0.1:{}", port);
+        info!(
+            "DevTools endpoint: ws://127.0.0.1:{}/devtools/browser",
+            port
+        );
+        warn!("CDP server running WITHOUT authentication. Use --cdp-token or let it auto-generate.");
+    }
+
+    let token = std::sync::Arc::new(token);
 
     let local = tokio::task::LocalSet::new();
     local
@@ -53,8 +65,9 @@ pub async fn start_with_options(
                     Ok((stream, peer_addr)) => {
                         info!("New connection from {}", peer_addr);
                         let tx = msg_tx.clone();
+                        let tok = token.clone();
                         tokio::task::spawn_local(async move {
-                            if let Err(e) = handle_connection(stream, port, tx).await {
+                            if let Err(e) = handle_connection(stream, port, tx, tok).await {
                                 if !format!("{}", e).contains("close") {
                                     error!("Connection error from {}: {}", peer_addr, e);
                                 }
@@ -511,10 +524,48 @@ fn check_pending_navigation(ctx: &CdpContext, session_id: &Option<String>) -> Op
     page.take_pending_navigation()
 }
 
+fn validate_token(request_line: &str, expected: &Option<String>) -> bool {
+    let expected = match expected {
+        Some(t) => t,
+        None => return true,
+    };
+
+    let token_param = extract_query_param(request_line, "token");
+    match token_param {
+        Some(t) => constant_time_eq(t.as_bytes(), expected.as_bytes()),
+        None => false,
+    }
+}
+
+fn extract_query_param<'a>(request_line: &'a str, param: &str) -> Option<&'a str> {
+    let path = request_line.split_whitespace().nth(1)?;
+    let query = path.split('?').nth(1)?;
+    for pair in query.split('&') {
+        if let Some((key, value)) = pair.split_once('=') {
+            if key == param {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 async fn handle_connection(
     stream: TcpStream,
     port: u16,
     msg_tx: mpsc::UnboundedSender<ServerMessage>,
+    token: std::sync::Arc<Option<String>>,
 ) -> anyhow::Result<()> {
     let mut buf = [0u8; 4];
     stream.peek(&mut buf).await?;
@@ -523,6 +574,10 @@ async fn handle_connection(
         let mut peek_buf = [0u8; 1024];
         let n = stream.peek(&mut peek_buf).await?;
         let line = String::from_utf8_lossy(&peek_buf[..n]);
+
+        if !validate_token(&line, &token) {
+            return reject_unauthorized(stream).await;
+        }
 
         if line.contains("/json/version") {
             return handle_http_json(stream, port, "version").await;
@@ -596,6 +651,21 @@ async fn handle_connection(
     }
 
     send_task.abort();
+    Ok(())
+}
+
+async fn reject_unauthorized(stream: TcpStream) -> anyhow::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = stream;
+    let mut buf = vec![0u8; 4096];
+    let _ = stream.read(&mut buf).await?;
+    let body = r#"{"error":"Unauthorized: missing or invalid ?token= parameter"}"#;
+    let resp = format!(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(), body,
+    );
+    stream.write_all(resp.as_bytes()).await?;
+    stream.flush().await?;
     Ok(())
 }
 

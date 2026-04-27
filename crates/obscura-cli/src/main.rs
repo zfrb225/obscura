@@ -30,6 +30,12 @@ struct Args {
 
     #[arg(long)]
     allow_file_urls: bool,
+
+    #[arg(long, help = "Require this token for CDP connections. Auto-generates if omitted.")]
+    cdp_token: Option<String>,
+
+    #[arg(long, help = "Disable CDP authentication (NOT recommended)")]
+    cdp_no_auth: bool,
 }
 
 #[derive(Subcommand)]
@@ -52,6 +58,12 @@ enum Command {
 
         #[arg(long)]
         allow_file_urls: bool,
+
+        #[arg(long, help = "Require this token for CDP connections. Auto-generates if omitted.")]
+        cdp_token: Option<String>,
+
+        #[arg(long, help = "Disable CDP authentication (NOT recommended)")]
+        cdp_no_auth: bool,
     },
 
     Fetch {
@@ -108,6 +120,13 @@ enum DumpFormat {
     Links,
 }
 
+fn resolve_cdp_token(explicit: Option<String>, no_auth: bool) -> Option<String> {
+    if no_auth {
+        return None;
+    }
+    Some(explicit.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
+}
+
 fn print_banner(port: u16) {
     println!(r#"
    ____  _                              
@@ -136,7 +155,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     match args.command {
-        Some(Command::Serve { port, proxy, user_agent, stealth, workers, allow_file_urls: _allow_file_urls }) => {
+        Some(Command::Serve { port, proxy, user_agent, stealth, workers, allow_file_urls: _allow_file_urls, cdp_token, cdp_no_auth }) => {
             print_banner(port);
             if let Some(ref proxy) = proxy {
                 tracing::info!("Using proxy: {}", proxy);
@@ -153,28 +172,28 @@ async fn main() -> anyhow::Result<()> {
                 tracing::info!("Stealth mode enabled (tracker blocking)");
             }
 
+            let token = resolve_cdp_token(cdp_token, cdp_no_auth);
+
             if workers > 1 {
                 tracing::info!("{} worker processes", workers);
                 run_multi_worker_serve(port, workers, proxy, stealth).await?;
             } else {
-                obscura_cdp::start_with_options(port, proxy, stealth).await?;
+                obscura_cdp::start_with_options(port, proxy, stealth, token).await?;
             }
         }
         Some(Command::Fetch { url, dump, selector, wait, wait_until, user_agent, stealth, eval, quiet }) => {
-            let _ = args.allow_file_urls;
             run_fetch(&url, dump, selector, wait, &wait_until, user_agent, stealth, eval, quiet).await?;
         }
         Some(Command::Scrape { urls, eval, concurrency, format, timeout }) => {
-            let _ = args.allow_file_urls;
             run_parallel_scrape(urls, eval, concurrency, &format, timeout).await?;
         }
         None => {
-            let _ = args.allow_file_urls;
+            let token = resolve_cdp_token(args.cdp_token, args.cdp_no_auth);
             print_banner(args.port);
             if let Some(ref proxy) = args.proxy {
                 tracing::info!("Using proxy: {}", proxy);
             }
-            obscura_cdp::start_with_options(args.port, args.proxy, false).await?;
+            obscura_cdp::start_with_options(args.port, args.proxy, false, token).await?;
         }
     }
 
