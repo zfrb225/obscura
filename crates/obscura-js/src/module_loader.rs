@@ -1,4 +1,5 @@
 use std::pin::Pin;
+use std::sync::Arc;
 
 use deno_core::error::ModuleLoaderError;
 use deno_core::ModuleLoadResponse;
@@ -8,14 +9,18 @@ use deno_core::ModuleSourceCode;
 use deno_core::ModuleSpecifier;
 use deno_core::RequestedModuleType;
 
+const MAX_MODULE_SIZE: usize = 10 * 1024 * 1024; // 10 MB
+
 pub struct ObscuraModuleLoader {
     pub base_url: String,
+    pub http_client: Arc<reqwest::Client>,
 }
 
 impl ObscuraModuleLoader {
-    pub fn new(base_url: &str) -> Self {
+    pub fn new(base_url: &str, http_client: Arc<reqwest::Client>) -> Self {
         ObscuraModuleLoader {
             base_url: base_url.to_string(),
+            http_client,
         }
     }
 }
@@ -53,11 +58,26 @@ impl ModuleLoader for ObscuraModuleLoader {
     ) -> ModuleLoadResponse {
         let url = module_specifier.to_string();
 
-        ModuleLoadResponse::Async(Pin::from(Box::new(async move {
-            let client = reqwest::Client::builder()
-                .build()
-                .map_err(|e| io_err(format!("HTTP client error: {}", e)))?;
+        let parsed = match url::Url::parse(&url) {
+            Ok(u) => u,
+            Err(e) => {
+                return ModuleLoadResponse::Async(Pin::from(Box::new(async move {
+                    Err(io_err(format!("Invalid module URL {}: {}", url, e)))
+                })));
+            }
+        };
+        let scheme = parsed.scheme().to_owned();
+        if scheme != "http" && scheme != "https" {
+            return ModuleLoadResponse::Async(Pin::from(Box::new(async move {
+                Err(io_err(format!(
+                    "Forbidden module URL scheme '{}' — only http/https allowed: {}",
+                    scheme, url
+                )))
+            })));
+        }
 
+        let client = self.http_client.clone();
+        ModuleLoadResponse::Async(Pin::from(Box::new(async move {
             tracing::debug!("Loading ES module: {}", url);
 
             let resp = client
@@ -75,9 +95,24 @@ impl ModuleLoader for ObscuraModuleLoader {
                 )));
             }
 
+            let content_length = resp.content_length().unwrap_or(0) as usize;
+            if content_length > MAX_MODULE_SIZE {
+                return Err(io_err(format!(
+                    "Module {} exceeds size limit ({} > {} bytes)",
+                    url, content_length, MAX_MODULE_SIZE
+                )));
+            }
+
             let code = resp.text().await.map_err(|e| {
                 io_err(format!("Failed to read module body {}: {}", url, e))
             })?;
+
+            if code.len() > MAX_MODULE_SIZE {
+                return Err(io_err(format!(
+                    "Module {} body exceeds size limit ({} > {} bytes)",
+                    url, code.len(), MAX_MODULE_SIZE
+                )));
+            }
 
             let specifier = ModuleSpecifier::parse(&url)
                 .map_err(|e| io_err(format!("Invalid module URL {}: {}", url, e)))?;

@@ -35,10 +35,20 @@ impl ObscuraJsRuntime {
     }
 
     pub fn with_base_url(base_url: &str) -> Self {
+        let safe_client = std::sync::Arc::new(
+            reqwest::Client::builder()
+                .dns_resolver(std::sync::Arc::new(
+                    obscura_net::dns_resolver::SafeDnsResolver::new(),
+                ))
+                .build()
+                .expect("failed to build safe reqwest::Client"),
+        );
+
         let state = Rc::new(RefCell::new(ObscuraState::new()));
+        state.borrow_mut().safe_reqwest_client = Some(safe_client.clone());
         let state_clone = state.clone();
 
-        let module_loader = Rc::new(ObscuraModuleLoader::new(base_url));
+        let module_loader = Rc::new(ObscuraModuleLoader::new(base_url, safe_client));
 
         let mut runtime = JsRuntime::new(RuntimeOptions {
             extensions: vec![build_extension()],

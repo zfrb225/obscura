@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use deno_core::op2;
 use deno_core::OpState;
@@ -44,6 +44,7 @@ pub struct ObscuraState {
     pub blocked_urls: Vec<String>,
     pub cookie_jar: Option<Arc<CookieJar>>,
     pub http_client: Option<Arc<ObscuraHttpClient>>,
+    pub safe_reqwest_client: Option<Arc<reqwest::Client>>,
     pub pending_navigation: Option<(String, String, String)>,
     pub intercept_tx: Option<tokio::sync::mpsc::UnboundedSender<InterceptedRequest>>,
     pub intercept_counter: u64,
@@ -59,6 +60,7 @@ impl ObscuraState {
             blocked_urls: Vec::new(),
             cookie_jar: None,
             http_client: None,
+            safe_reqwest_client: None,
             pending_navigation: None,
             intercept_tx: None,
             intercept_counter: 0,
@@ -275,16 +277,6 @@ fn op_console_msg(state: &OpState, #[string] level: &str, #[string] msg: &str) {
     }
 }
 
-static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-
-fn get_shared_client() -> &'static reqwest::Client {
-    SHARED_HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .build()
-            .expect("failed to build shared reqwest::Client")
-    })
-}
-
 #[op2(async)]
 #[string]
 async fn op_fetch_url(
@@ -379,7 +371,20 @@ async fn op_fetch_url(
         }
     }
 
-    let client = get_shared_client();
+    let safe_client = {
+        let state_borrow = state.borrow();
+        let gs = state_borrow.borrow::<SharedState>().clone();
+        let gs = gs.borrow();
+        gs.safe_reqwest_client.clone()
+    };
+    let client: Arc<reqwest::Client> = safe_client.unwrap_or_else(|| {
+        Arc::new(
+            reqwest::Client::builder()
+                .dns_resolver(Arc::new(obscura_net::dns_resolver::SafeDnsResolver::new()))
+                .build()
+                .expect("failed to build safe reqwest::Client"),
+        )
+    });
 
     let request_origin = url::Url::parse(&url)
         .ok()
