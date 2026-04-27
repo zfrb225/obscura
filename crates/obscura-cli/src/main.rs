@@ -39,6 +39,12 @@ struct Args {
 
     #[arg(long, value_delimiter = ',', help = "Restrict navigation to these domains (comma-separated)")]
     allowed_domains: Vec<String>,
+
+    #[arg(long, default_value_t = 256, help = "V8 heap limit in MB")]
+    js_memory_limit_mb: usize,
+
+    #[arg(long, default_value_t = 30, help = "JS script execution timeout in seconds")]
+    js_timeout_secs: u64,
 }
 
 #[derive(Subcommand)]
@@ -70,6 +76,12 @@ enum Command {
 
         #[arg(long, value_delimiter = ',', help = "Restrict navigation to these domains (comma-separated)")]
         allowed_domains: Vec<String>,
+
+        #[arg(long, default_value_t = 256, help = "V8 heap limit in MB")]
+        js_memory_limit_mb: usize,
+
+        #[arg(long, default_value_t = 30, help = "JS script execution timeout in seconds")]
+        js_timeout_secs: u64,
     },
 
     Fetch {
@@ -161,7 +173,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     match args.command {
-        Some(Command::Serve { port, proxy, user_agent, stealth, workers, allow_file_urls: _allow_file_urls, cdp_token, cdp_no_auth, allowed_domains: _allowed_domains }) => {
+        Some(Command::Serve { port, proxy, user_agent, stealth, workers, allow_file_urls: _allow_file_urls, cdp_token, cdp_no_auth, allowed_domains: _allowed_domains, js_memory_limit_mb: _js_mem, js_timeout_secs: _js_timeout }) => {
             print_banner(port);
             if let Some(ref proxy) = proxy {
                 tracing::info!("Using proxy: {}", proxy);

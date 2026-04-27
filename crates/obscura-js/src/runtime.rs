@@ -27,14 +27,23 @@ pub struct ObscuraJsRuntime {
     state: Rc<RefCell<ObscuraState>>,
     object_store: HashMap<String, String>,
     object_counter: u64,
+    script_timeout_secs: u64,
 }
 
 impl ObscuraJsRuntime {
     pub fn new() -> Self {
-        Self::with_base_url("about:blank")
+        Self::with_options("about:blank", None, None)
     }
 
     pub fn with_base_url(base_url: &str) -> Self {
+        Self::with_options(base_url, None, None)
+    }
+
+    pub fn with_options(
+        base_url: &str,
+        heap_limit_bytes: Option<usize>,
+        script_timeout_secs: Option<u64>,
+    ) -> Self {
         let safe_client = std::sync::Arc::new(
             reqwest::Client::builder()
                 .dns_resolver(std::sync::Arc::new(
@@ -50,12 +59,37 @@ impl ObscuraJsRuntime {
 
         let module_loader = Rc::new(ObscuraModuleLoader::new(base_url, safe_client));
 
-        let mut runtime = JsRuntime::new(RuntimeOptions {
+        let create_params = if let Some(limit) = heap_limit_bytes {
+            Some(
+                deno_core::v8::CreateParams::default()
+                    .heap_limits(0, limit),
+            )
+        } else {
+            None
+        };
+
+        let mut opts = RuntimeOptions {
             extensions: vec![build_extension()],
             module_loader: Some(module_loader),
             startup_snapshot: Some(SNAPSHOT),
             ..Default::default()
-        });
+        };
+        if let Some(params) = create_params {
+            opts.create_params = Some(params);
+        }
+
+        let mut runtime = JsRuntime::new(opts);
+
+        if heap_limit_bytes.is_some() {
+            runtime.add_near_heap_limit_callback(|current, initial| {
+                tracing::warn!(
+                    "V8 near heap limit: current={} bytes, initial={} bytes — terminating",
+                    current,
+                    initial,
+                );
+                current
+            });
+        }
 
         runtime.op_state().borrow_mut().put(state_clone);
 
@@ -66,11 +100,14 @@ impl ObscuraJsRuntime {
             )
             .expect("init should not fail");
 
+        let default_timeout = script_timeout_secs.unwrap_or(30);
+
         ObscuraJsRuntime {
             runtime,
             state,
             object_store: HashMap::new(),
             object_counter: 0,
+            script_timeout_secs: default_timeout,
         }
     }
 
@@ -378,8 +415,9 @@ impl ObscuraJsRuntime {
 
         let result = self.runtime.mod_evaluate(module_id);
 
+        let timeout_dur = tokio::time::Duration::from_secs(self.script_timeout_secs);
         let timeout = tokio::time::timeout(
-            tokio::time::Duration::from_secs(10),
+            timeout_dur,
             self.runtime.run_event_loop(deno_core::PollEventLoopOptions::default()),
         ).await;
 
@@ -387,8 +425,8 @@ impl ObscuraJsRuntime {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(format!("Module event loop error: {}", e)),
             Err(_) => {
-                tracing::warn!("Module evaluation timed out after 10s: {}", url);
-                return Ok(());
+                tracing::warn!("Module evaluation timed out after {}s: {}", self.script_timeout_secs, url);
+                return Err(format!("Module evaluation timed out after {}s: {}", self.script_timeout_secs, url));
             }
         }
 
@@ -396,7 +434,7 @@ impl ObscuraJsRuntime {
             Ok(()) => Ok(()),
             Err(e) => {
                 tracing::warn!("Module eval error: {}", e);
-                Ok(())
+                Err(format!("Module eval error: {}", e))
             }
         }
     }
@@ -420,8 +458,9 @@ impl ObscuraJsRuntime {
 
         let result = self.runtime.mod_evaluate(module_id);
 
+        let timeout_dur = tokio::time::Duration::from_secs(self.script_timeout_secs);
         let timeout = tokio::time::timeout(
-            tokio::time::Duration::from_secs(10),
+            timeout_dur,
             self.runtime.run_event_loop(deno_core::PollEventLoopOptions::default()),
         ).await;
 
@@ -429,8 +468,8 @@ impl ObscuraJsRuntime {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(format!("Module event loop error: {}", e)),
             Err(_) => {
-                tracing::warn!("Inline module timed out after 10s");
-                return Ok(());
+                tracing::warn!("Inline module timed out after {}s", self.script_timeout_secs);
+                return Err(format!("Inline module timed out after {}s", self.script_timeout_secs));
             }
         }
 
@@ -438,7 +477,7 @@ impl ObscuraJsRuntime {
             Ok(()) => Ok(()),
             Err(e) => {
                 tracing::warn!("Inline module eval error: {}", e);
-                Ok(())
+                Err(format!("Inline module eval error: {}", e))
             }
         }
     }
@@ -451,10 +490,11 @@ impl ObscuraJsRuntime {
     }
 
     pub fn execute_script_guarded(&mut self, _name: &str, source: &str) -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(self.script_timeout_secs);
         if source.len() < 10_000 {
-            self.execute_script(_name, source)
+            self.execute_script_with_timeout(source, timeout)
         } else {
-            self.execute_script_with_timeout(source, std::time::Duration::from_secs(5))
+            self.execute_script_with_timeout(source, timeout)
         }
     }
 
@@ -517,7 +557,7 @@ impl ObscuraJsRuntime {
                 if msg.contains("Uncaught Error: execution terminated") {
                     tracing::warn!("Script killed after {}s timeout", timeout.as_secs());
                     self.runtime.execute_script("<reset>", "undefined".to_string()).ok();
-                    Ok(())
+                    Err(format!("Script execution timed out after {}s", timeout.as_secs()))
                 } else {
                     Err(format!("JS error: {}", msg))
                 }
